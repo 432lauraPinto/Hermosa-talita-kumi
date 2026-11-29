@@ -20,15 +20,22 @@ const { crearPerfilCore, crearStaffCore, asignarRolCore } = require('./src/servi
 const { resumenGeneralCore } = require('./src/services/panelService');
 const { chatbotMensajeCore } = require('./src/services/chatbotService');
 const { crearN8nApp, notificarEventoCita } = require('./src/services/n8nService');
+const { crearSolicitudProductoCore, cambiarEstadoSolicitudCore } = require('./src/services/solicitudesService');
+const { guardarPromocionCore } = require('./src/services/promocionesService');
+const { marcarAvisoLeidoCore, marcarTodosAvisosLeidosCore } = require('./src/services/avisosService');
+const {
+  actualizarDisponibilidadServicioSucursalCore,
+  registrarPaqueteClienteCore,
+  consumirSesionPaqueteCore,
+} = require('./src/services/catalogoService');
 
-// Configuración global: región southamerica-east1 (Sao Paulo, óptima para Bolivia)
 setGlobalOptions({
   region: 'southamerica-east1',
   maxInstances: 10,
 });
 
 // =============================================================================
-// 1. MÓDULO DE CITAS Y DISPONIBILIDAD
+// 1. MÓDULO DE CITAS, DISPONIBILIDAD Y AVISOS INTERNOS
 // =============================================================================
 exports.disponibilidad = onCall(async (request) => {
   return await consultarDisponibilidad(request.data || {});
@@ -54,8 +61,18 @@ exports.cambiarEstadoCita = onCall(async (request) => {
   return await cambiarEstadoCitaCore({ actor, ...(request.data || {}) });
 });
 
+exports.marcarAvisoLeido = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  return await marcarAvisoLeidoCore({ actor, ...(request.data || {}) });
+});
+
+exports.marcarTodosAvisosLeidos = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  return await marcarTodosAvisosLeidosCore({ actor });
+});
+
 // =============================================================================
-// 2. MÓDULO DE INVENTARIO
+// 2. MÓDULO DE INVENTARIO DE VENTA Y SOLICITUDES DE PRODUCTO
 // =============================================================================
 exports.registrarMovimiento = onCall(async (request) => {
   const actor = await requireStaff(request);
@@ -72,8 +89,18 @@ exports.auditarInventario = onCall(async (request) => {
   return await auditarInventarioCore({ actor });
 });
 
+exports.crearSolicitudProducto = onCall(async (request) => {
+  const actor = await requireAuth(request);
+  return await crearSolicitudProductoCore({ actor, ...(request.data || {}) });
+});
+
+exports.cambiarEstadoSolicitudProducto = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  return await cambiarEstadoSolicitudCore({ actor, ...(request.data || {}) });
+});
+
 // =============================================================================
-// 3. MÓDULO DE TRATAMIENTOS Y PAGOS
+// 3. MÓDULO DE TRATAMIENTOS, PAQUETES, CATÁLOGO Y PROMOCIONES GLOBALES
 // =============================================================================
 exports.registrarTratamiento = onCall(async (request) => {
   const actor = await requireStaff(request);
@@ -83,6 +110,26 @@ exports.registrarTratamiento = onCall(async (request) => {
 exports.registrarPago = onCall(async (request) => {
   const actor = await requireStaff(request);
   return await registrarPagoCore({ actor, ...(request.data || {}) });
+});
+
+exports.guardarPromocion = onCall(async (request) => {
+  const actor = await requireAdmin(request);
+  return await guardarPromocionCore({ actor, ...(request.data || {}) });
+});
+
+exports.actualizarDisponibilidadServicioSucursal = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  return await actualizarDisponibilidadServicioSucursalCore({ actor, ...(request.data || {}) });
+});
+
+exports.registrarPaqueteCliente = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  return await registrarPaqueteClienteCore({ actor, ...(request.data || {}) });
+});
+
+exports.consumirSesionPaquete = onCall(async (request) => {
+  const actor = await requireStaff(request);
+  return await consumirSesionPaqueteCore({ actor, ...(request.data || {}) });
 });
 
 // =============================================================================

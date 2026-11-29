@@ -9,9 +9,10 @@
     "dev": "npm --prefix frontend run dev",
     "emulators": "firebase emulators:start --import=./emulator-data --export-on-exit",
     "seed": "node scripts/seed.js",
-    "test:unit": "node --test tests/slots.test.js tests/validators.test.js",
+    "test:unit": "node --test tests/slots.test.js tests/validators.test.js tests/domain.test.js tests/totp.test.js",
     "test:rules": "firebase emulators:exec --only firestore \"node --test tests/firestore.rules.test.js\"",
     "test:integration": "firebase emulators:exec --only auth,firestore,functions \"node --test tests/integration.test.js\"",
+    "test:mfa": "firebase emulators:exec --only auth,firestore \"node scripts/seed.js && node --test tests/mfa.emulator.test.js\"",
     "test": "npm run test:unit && npm run test:rules && npm run test:integration"
   },
   "devDependencies": {

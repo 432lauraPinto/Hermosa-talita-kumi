@@ -10,7 +10,7 @@ const ORDEN_SEDES = ['villa-fatima', 'upea', 'ceja', 'max-paredes'];
 export function BranchProvider({ children }) {
   const { user, isEncargado } = useAuth();
   const [sucursales, setSucursales] = useState([]);
-  const [sucursalActivaId, setSucursalActivaId] = useState('villa-fatima');
+  const [selectedSucursalId, setSelectedSucursalId] = useState('');
   const [loadingBranches, setLoadingBranches] = useState(true);
 
   useEffect(() => {
@@ -49,18 +49,24 @@ export function BranchProvider({ children }) {
     return [];
   }, [user, isEncargado, sucursales]);
 
-  useEffect(() => {
-    if (isEncargado && sucursalesStaff.length > 0) {
-      if (!sucursalesStaff.some((s) => s.id === sucursalActivaId)) {
-        setSucursalActivaId(sucursalesStaff[0].id);
+  // Derivación síncrona: evita que un encargado dispare consultas iniciales hacia otra sucursal (ej. villa-fatima)
+  const sucursalActivaId = useMemo(() => {
+    if (isEncargado) {
+      const asignadas = Array.isArray(user?.sucursales) ? user.sucursales : [];
+      if (asignadas.length === 0) return '';
+      if (selectedSucursalId && asignadas.includes(selectedSucursalId)) {
+        return selectedSucursalId;
       }
-    } else if (sucursalesActivas.length > 0 && !sucursalesActivas.some((s) => s.id === sucursalActivaId)) {
-      setSucursalActivaId(sucursalesActivas[0].id);
+      return asignadas[0];
     }
-  }, [isEncargado, sucursalesStaff, sucursalesActivas, sucursalActivaId]);
+    if (selectedSucursalId && sucursalesActivas.some((s) => s.id === selectedSucursalId)) {
+      return selectedSucursalId;
+    }
+    return sucursalesActivas[0]?.id || 'villa-fatima';
+  }, [isEncargado, user?.sucursales, selectedSucursalId, sucursalesActivas]);
 
   const sucursalActiva = useMemo(
-    () => sucursales.find((s) => s.id === sucursalActivaId) || sucursales[0] || null,
+    () => sucursales.find((s) => s.id === sucursalActivaId) || null,
     [sucursales, sucursalActivaId]
   );
 
@@ -72,7 +78,7 @@ export function BranchProvider({ children }) {
         sucursalesStaff,
         sucursalActiva,
         sucursalActivaId,
-        setSucursalActivaId,
+        setSucursalActivaId: setSelectedSucursalId,
         loadingBranches,
       }}
     >

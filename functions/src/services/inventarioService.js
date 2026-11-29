@@ -3,6 +3,10 @@ const { db, FieldValue } = require('../lib/firebase');
 const { registrarAuditoria } = require('../lib/audit');
 const { puedeOperarSucursal } = require('../lib/auth');
 
+/**
+ * Inventario exclusivamente de productos destinados a la VENTA PRESENCIAL.
+ * Nunca se registran insumos de cabina ni se descuenta stock al realizar tratamientos o recibir solicitudes web.
+ */
 const TIPOS_MOVIMIENTO = ['entrada', 'salida', 'venta'];
 
 function inventarioDocId(sucursalId, productoId) {
@@ -26,12 +30,14 @@ async function registrarMovimientoCore({ actor, sucursalId, productoId, tipo, ca
   const sucRef = db.collection('sucursales').doc(sucursalId);
   const prodRef = db.collection('productos').doc(productoId);
   const invRef = db.collection('inventario').doc(inventarioDocId(sucursalId, productoId));
+  const dispRef = db.collection('disponibilidad_productos').doc(productoId);
 
   return await db.runTransaction(async (tx) => {
-    const [sucSnap, prodSnap, invSnap] = await Promise.all([
+    const [sucSnap, prodSnap, invSnap, dispSnap] = await Promise.all([
       tx.get(sucRef),
       tx.get(prodRef),
       tx.get(invRef),
+      tx.get(dispRef),
     ]);
 
     if (!sucSnap.exists) throw new HttpsError('not-found', 'Sucursal no encontrada.');
@@ -46,7 +52,7 @@ async function registrarMovimientoCore({ actor, sucursalId, productoId, tipo, ca
     if (stockDespues < 0) {
       throw new HttpsError(
         'failed-precondition',
-        `Stock insuficiente para ${producto.nombre} en ${sucursal.nombre}. Disponible: ${stockAntes}, solicitado: ${qty}.`
+        `Stock de venta insuficiente para ${producto.nombre} en ${sucursal.nombre}. Disponible: ${stockAntes}, solicitado: ${qty}.`
       );
     }
 
@@ -59,6 +65,20 @@ async function registrarMovimientoCore({ actor, sucursalId, productoId, tipo, ca
         productoNombre: producto.nombre,
         stock: stockDespues,
         stockMinimo: Number(producto.stockMinimo ?? 2),
+        actualizadoEn: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    // Sincronizar proyección pública de disponibilidad vendible (solo booleans, nunca cantidades)
+    const mapaActual = dispSnap.exists ? { ...(dispSnap.data().sucursalesDisponibles || {}) } : {};
+    mapaActual[sucursalId] = stockDespues > 0;
+    tx.set(
+      dispRef,
+      {
+        productoId,
+        sucursalesDisponibles: mapaActual,
+        disponibleGeneral: Object.values(mapaActual).some(Boolean),
         actualizadoEn: FieldValue.serverTimestamp(),
       },
       { merge: true }
@@ -138,15 +158,16 @@ async function transferirProductoCore({
   const prodRef = db.collection('productos').doc(productoId);
   const invOrigenRef = db.collection('inventario').doc(inventarioDocId(sucursalOrigenId, productoId));
   const invDestinoRef = db.collection('inventario').doc(inventarioDocId(sucursalDestinoId, productoId));
+  const dispRef = db.collection('disponibilidad_productos').doc(productoId);
 
   return await db.runTransaction(async (tx) => {
-    // Todas las lecturas antes que las escrituras
-    const [oriSucSnap, destSucSnap, prodSnap, invOriSnap, invDestSnap] = await Promise.all([
+    const [oriSucSnap, destSucSnap, prodSnap, invOriSnap, invDestSnap, dispSnap] = await Promise.all([
       tx.get(origenSucRef),
       tx.get(destinoSucRef),
       tx.get(prodRef),
       tx.get(invOrigenRef),
       tx.get(invDestinoRef),
+      tx.get(dispRef),
     ]);
 
     if (!oriSucSnap.exists) throw new HttpsError('not-found', 'Sucursal origen no encontrada.');
@@ -194,6 +215,20 @@ async function transferirProductoCore({
         productoNombre: producto.nombre,
         stock: stockDestinoDespues,
         stockMinimo: Number(producto.stockMinimo ?? 2),
+        actualizadoEn: FieldValue.serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    const mapaActual = dispSnap.exists ? { ...(dispSnap.data().sucursalesDisponibles || {}) } : {};
+    mapaActual[sucursalOrigenId] = stockOrigenDespues > 0;
+    mapaActual[sucursalDestinoId] = stockDestinoDespues > 0;
+    tx.set(
+      dispRef,
+      {
+        productoId,
+        sucursalesDisponibles: mapaActual,
+        disponibleGeneral: Object.values(mapaActual).some(Boolean),
         actualizadoEn: FieldValue.serverTimestamp(),
       },
       { merge: true }
@@ -285,7 +320,6 @@ async function auditarInventarioCore({ actor }) {
   const productosMap = new Map(prodSnap.docs.map((d) => [d.id, d.data()]));
   const sucursalesMap = new Map(sucSnap.docs.map((d) => [d.id, d.data()]));
 
-  // Recalcular stock esperado a partir de todos los movimientos
   const calculado = new Map();
   for (const doc of movSnap.docs) {
     const m = doc.data();
@@ -293,16 +327,14 @@ async function auditarInventarioCore({ actor }) {
     let delta = Number(m.delta);
     if (!Number.isFinite(delta)) {
       const qty = Number(m.cantidad || 0);
-      if (m.tipo === 'entrada' || m.direccion === 'entrada') delta = qty;
-      else delta = -qty;
+      delta = m.tipo === 'entrada' || m.direccion === 'entrada' ? qty : -qty;
     }
     calculado.set(key, (calculado.get(key) || 0) + delta);
   }
 
   const registrados = new Map();
   for (const doc of invSnap.docs) {
-    const inv = doc.data();
-    registrados.set(doc.id, inv);
+    registrados.set(doc.id, doc.data());
   }
 
   const todasLasClaves = new Set([...calculado.keys(), ...registrados.keys()]);
@@ -314,9 +346,7 @@ async function auditarInventarioCore({ actor }) {
     const stockCalculado = calculado.get(key) || 0;
 
     if (stockRegistrado !== stockCalculado) {
-      const [sucursalId, productoId] = inv
-        ? [inv.sucursalId, inv.productoId]
-        : key.split('_');
+      const [sucursalId, productoId] = inv ? [inv.sucursalId, inv.productoId] : key.split('_');
       diferencias.push({
         clave: key,
         sucursalId,

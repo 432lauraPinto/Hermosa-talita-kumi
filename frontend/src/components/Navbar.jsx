@@ -1,27 +1,20 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Link, NavLink, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import {
-  Calendar,
-  LogOut,
-  Menu,
-  X,
-  LayoutDashboard,
-  User,
-  Sparkles,
-  FileText,
-} from 'lucide-react';
+import { Calendar, LogOut, LayoutDashboard, User, Sparkles, FileText, ShieldCheck } from 'lucide-react';
 
+/**
+ * Navegación principal — SIN íconos de campana, sonido ni notificaciones.
+ */
 export default function Navbar() {
-  const { user, isStaff, isCliente, logout } = useAuth();
-  const [menuOpen, setMenuOpen] = useState(false);
+  const { user, isStaff, isCliente, mfaPending, logout } = useAuth();
   const navigate = useNavigate();
 
   const linkStyle = ({ isActive }) => ({
-    padding: '0.45rem 0.9rem',
+    padding: '0.45rem 0.85rem',
     borderRadius: '999px',
     fontWeight: isActive ? 800 : 600,
-    fontSize: '0.92rem',
+    fontSize: '0.9rem',
     color: isActive ? '#9F3E5E' : '#4A3B43',
     backgroundColor: isActive ? '#FFE8F0' : 'transparent',
     transition: 'all 0.2s ease',
@@ -29,7 +22,6 @@ export default function Navbar() {
 
   async function handleLogout() {
     await logout();
-    setMenuOpen(false);
     navigate('/');
   }
 
@@ -52,10 +44,11 @@ export default function Navbar() {
           alignItems: 'center',
           justifyContent: 'space-between',
           padding: '0.75rem 1.5rem',
-          gap: '1rem',
+          gap: '0.9rem',
+          flexWrap: 'wrap',
         }}
       >
-        <Link to="/" style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+        <Link to="/" style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
           <div className="logo-official-badge">
             <img
               src="/logo-talitakumi.png"
@@ -71,43 +64,41 @@ export default function Navbar() {
               style={{
                 fontFamily: "'Playfair Display', Georgia, serif",
                 fontWeight: 800,
-                fontSize: '1.08rem',
+                fontSize: '1.05rem',
                 color: '#C46A86',
                 lineHeight: 1.15,
               }}
             >
               HERMOSA TALITA KUMI
             </div>
-            <div style={{ fontSize: '0.72rem', color: '#B8860B', fontWeight: 700, letterSpacing: '0.5px' }}>
+            <div style={{ fontSize: '0.7rem', color: '#926A08', fontWeight: 700, letterSpacing: '0.5px' }}>
               LA PAZ & EL ALTO • CENTRO ESTÉTICO
             </div>
           </div>
         </Link>
 
-        {/* Navegación principal */}
-        <nav
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.35rem',
-            flexWrap: 'wrap',
-          }}
-        >
+        <nav style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', flexWrap: 'wrap' }}>
           <NavLink to="/" end style={linkStyle}>
             Inicio
           </NavLink>
           <NavLink to="/servicios" style={linkStyle}>
             Servicios
           </NavLink>
+          <NavLink to="/productos" style={linkStyle}>
+            Productos
+          </NavLink>
+          <NavLink to="/promociones" style={linkStyle}>
+            Promociones
+          </NavLink>
           <NavLink to="/sucursales" style={linkStyle}>
             Sucursales
           </NavLink>
 
-          {user && isCliente && (
+          {user && !mfaPending && isCliente && (
             <>
               <NavLink to="/reservar" style={linkStyle}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-                  <Calendar size={15} /> Reservar
+                  <Calendar size={15} /> Agendar cita
                 </span>
               </NavLink>
               <NavLink to="/mis-citas" style={linkStyle}>
@@ -121,28 +112,43 @@ export default function Navbar() {
             </>
           )}
 
-          {user && isStaff && (
+          {user && !mfaPending && isStaff && (
             <NavLink to="/panel" style={linkStyle}>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}>
                 <LayoutDashboard size={15} /> Panel {user.role === 'admin' ? 'Admin' : 'Encargado'}
               </span>
             </NavLink>
           )}
+
+          {user && !mfaPending && (
+            <NavLink to="/seguridad" style={linkStyle}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                <ShieldCheck size={15} /> Seguridad (2FA)
+              </span>
+            </NavLink>
+          )}
+
+          {user && mfaPending && (
+            <NavLink to="/verificar-2fa" style={linkStyle}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
+                <ShieldCheck size={15} /> Verificar 2FA
+              </span>
+            </NavLink>
+          )}
         </nav>
 
-        {/* Acciones de sesión */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
           {!user ? (
             <>
-              <Link to="/login" className="btn-secondary" style={{ padding: '0.5rem 1.1rem', fontSize: '0.88rem' }}>
+              <Link to="/login" className="btn-secondary" style={{ padding: '0.48rem 1rem', fontSize: '0.86rem' }}>
                 Iniciar sesión
               </Link>
-              <Link to="/registro" className="btn-primary" style={{ padding: '0.52rem 1.15rem', fontSize: '0.88rem' }}>
+              <Link to="/registro" className="btn-primary" style={{ padding: '0.5rem 1.05rem', fontSize: '0.86rem' }}>
                 <Sparkles size={15} /> Registrarse
               </Link>
             </>
           ) : (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
               <span className="badge badge-gold" title={user.email}>
                 <User size={13} /> {user.nombre.split(' ')[0]} ({user.role})
               </span>
@@ -150,22 +156,13 @@ export default function Navbar() {
                 type="button"
                 onClick={handleLogout}
                 className="btn-secondary"
-                style={{ padding: '0.45rem 0.9rem', fontSize: '0.84rem' }}
+                style={{ padding: '0.42rem 0.85rem', fontSize: '0.82rem' }}
                 title="Cerrar sesión"
               >
                 <LogOut size={15} /> Salir
               </button>
             </div>
           )}
-
-          <button
-            type="button"
-            onClick={() => setMenuOpen((o) => !o)}
-            aria-label="Menú"
-            style={{ display: 'none', color: '#C46A86' }}
-          >
-            {menuOpen ? <X size={24} /> : <Menu size={24} />}
-          </button>
         </div>
       </div>
     </header>

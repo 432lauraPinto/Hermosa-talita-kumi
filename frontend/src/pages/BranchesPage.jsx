@@ -36,7 +36,7 @@ export default function BranchesPage() {
               </div>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 <span className="badge badge-gold">
-                  <Users size={13} /> Capacidad: {s.capacidad || 2} especialistas simultáneos
+                  <Users size={13} /> Capacidad: {s.capacidad || 2} integrantes de personal en simultáneo
                 </span>
                 <span className="badge badge-mauve">Intervalos cada {s.horario?.slotMin || 30} min</span>
               </div>

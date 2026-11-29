@@ -7,7 +7,7 @@ import { extraerMensajeError, formatBs, formatFechaHora } from '../../utils/form
 import { ArrowRightLeft, PlusCircle, ShieldCheck } from 'lucide-react';
 
 export default function InventoryPage() {
-  const { isAdmin } = useAuth();
+  const { user, isAdmin, isEncargado } = useAuth();
   const { sucursalActivaId, sucursalActiva, sucursalesActivas } = useBranch();
   const [productos, setProductos] = useState([]);
   const [inventario, setInventario] = useState([]);
@@ -21,14 +21,23 @@ export default function InventoryPage() {
   const [msg, setMsg] = useState('');
 
   useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'productos'), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })).sort((a, b) => a.nombre.localeCompare(b.nombre));
-      setProductos(list);
-      if (list.length > 0) {
-        setMovForm((f) => (f.productoId ? f : { ...f, productoId: list[0].id }));
-        setTransForm((f) => (f.productoId ? f : { ...f, productoId: list[0].id }));
+    const unsub = onSnapshot(
+      collection(db, 'productos'),
+      (snap) => {
+        const list = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
+        setProductos(list);
+        if (list.length > 0) {
+          setMovForm((f) => (f.productoId ? f : { ...f, productoId: list[0].id }));
+          setTransForm((f) => (f.productoId ? f : { ...f, productoId: list[0].id }));
+        }
+      },
+      (err) => {
+        console.warn('[InventoryPage] Error leyendo productos:', err.message);
+        setError(extraerMensajeError(err));
       }
-    });
+    );
     return () => unsub();
   }, []);
 
@@ -43,10 +52,16 @@ export default function InventoryPage() {
 
   useEffect(() => {
     if (!sucursalActivaId) return;
+    if (isEncargado && !user?.sucursales?.includes(sucursalActivaId)) return;
+
     const u1 = onSnapshot(
       query(collection(db, 'inventario'), where('sucursalId', '==', sucursalActivaId)),
       (snap) => {
         setInventario(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      },
+      (err) => {
+        console.warn('[InventoryPage] Error leyendo inventario:', err.message);
+        setError(extraerMensajeError(err));
       }
     );
     const u2 = onSnapshot(
@@ -56,13 +71,17 @@ export default function InventoryPage() {
           .map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => (b.fecha?.toMillis?.() || 0) - (a.fecha?.toMillis?.() || 0));
         setMovimientos(list);
+      },
+      (err) => {
+        console.warn('[InventoryPage] Error leyendo movimientos:', err.message);
+        setError(extraerMensajeError(err));
       }
     );
     return () => {
       u1();
       u2();
     };
-  }, [sucursalActivaId]);
+  }, [sucursalActivaId, isEncargado, user?.sucursales]);
 
   const invByProd = new Map(inventario.map((i) => [i.productoId, i]));
 
@@ -127,6 +146,15 @@ export default function InventoryPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+      <div
+        className="card-elegant"
+        style={{ padding: '0.95rem 1.25rem', borderColor: '#E5C37A', backgroundColor: '#FFFDF6', fontSize: '0.86rem', color: '#5A4550' }}
+      >
+        <strong>Regla de inventario (solo venta presencial):</strong> Este módulo controla únicamente las unidades
+        destinadas a la <strong>venta</strong> por sucursal. No registres insumos destinados a aplicar en tratamientos;
+        las sesiones de tratamiento y las solicitudes web nunca alteran este stock.
+      </div>
+
       {error && <div className="badge badge-danger" style={{ display: 'block', padding: '0.8rem 1rem', borderRadius: '12px' }}>{error}</div>}
       {msg && <div className="badge badge-success" style={{ display: 'block', padding: '0.8rem 1rem', borderRadius: '12px' }}>{msg}</div>}
 

@@ -365,4 +365,64 @@ describe('Integración contra emuladores de Firebase', () => {
     assert.equal(noPisa.creado, false);
     assert.equal(noPisa.perfil.role, 'admin');
   });
+
+  it('ocupación sin PII, avisos internos, promociones calculadas en servidor y solicitudes sin descontar stock', async () => {
+    // 1. Verificar que la cita ya creada en la primera prueba generó proyección `ocupacion` sin PII y `avisos`
+    const fecha = proximaFechaHabil(3);
+    const ocupSnap = await adminDb.collection('ocupacion').doc(`villa-fatima_${fecha}`).get();
+    assert.equal(ocupSnap.exists, true);
+    const ocupData = ocupSnap.data();
+    assert.equal(ocupData.totalActivas, 1);
+    assert.equal(ocupData.bloques[0].clienteId, undefined);
+    assert.equal(ocupData.bloques[0].clienteNombre, undefined);
+
+    const avisosEncSnap = await adminDb
+      .collection('avisos')
+      .where('destinatarioUid', '==', 'int-enc')
+      .get();
+    assert.ok(avisosEncSnap.size >= 1, 'El encargado de la sucursal debe recibir aviso persistente');
+
+    // 2. Promoción global con porcentaje calculado estrictamente por el servidor
+    const promo = await adminCtx.call('guardarPromocion', {
+      titulo: 'Campaña Facial Test',
+      descripcion: 'Promoción global de prueba sin sedes',
+      precioHabitual: 200,
+      precioPromocional: 150,
+      vigencia: '31/12/2026',
+      condiciones: 'Reserva previa',
+      activa: true,
+    });
+    assert.equal(promo.porcentajeDescuento, 25);
+    assert.equal(promo.sucursales, undefined);
+
+    // 3. Solicitud de producto NO descuenta ni reserva stock de venta
+    const invAntes = (await adminDb.collection('inventario').doc('villa-fatima_prod-serum').get()).data().stock;
+    const sol = await cli1Ctx.call('crearSolicitudProducto', {
+      sucursalPreferida: 'villa-fatima',
+      items: [{ productoId: 'prod-serum', cantidad: 2 }],
+      observaciones: 'Consultar disponibilidad',
+    });
+    assert.equal(sol.estado, 'recibida');
+
+    await encCtx.call('cambiarEstadoSolicitudProducto', {
+      solicitudId: sol.id,
+      nuevoEstado: 'confirmada',
+    });
+
+    const invDespues = (await adminDb.collection('inventario').doc('villa-fatima_prod-serum').get()).data().stock;
+    assert.equal(invDespues, invAntes, 'Una solicitud de producto jamás debe descontar inventario');
+
+    // 4. Cuando una venta presencial agota el stock en upea, disponibilidad_productos refleja false
+    const stockUpea = (await adminDb.collection('inventario').doc('upea_prod-serum').get()).data().stock;
+    await adminCtx.call('registrarMovimiento', {
+      sucursalId: 'upea',
+      productoId: 'prod-serum',
+      tipo: 'venta',
+      cantidad: stockUpea,
+      motivo: 'Venta presencial completa',
+    });
+    const dispProd = (await adminDb.collection('disponibilidad_productos').doc('prod-serum').get()).data();
+    assert.equal(dispProd.sucursalesDisponibles.upea, false);
+    assert.equal(dispProd.sucursalesDisponibles['villa-fatima'], true);
+  });
 });

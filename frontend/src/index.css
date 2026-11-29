@@ -569,3 +569,74 @@ input, select, textarea {
   box-shadow: 0 8px 25px rgba(37, 211, 102, 0.55);
 }
 
+/* ========================================================
+   FOTOGRAFÍAS LIBRES SIN MARCO, ACCESIBILIDAD Y REDUCED MOTION
+   ======================================================== */
+.free-image {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  object-fit: contain;
+  max-width: 100%;
+  height: auto;
+  display: block;
+}
+
+.free-image:hover {
+  transform: none;
+}
+
+.promo-free-image {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  object-fit: contain;
+  max-width: 100%;
+  height: auto;
+  display: block;
+  transition: transform 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.promo-campaign-item:hover .promo-free-image {
+  transform: scale(1.03);
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 3px solid #B8860B;
+  outline-offset: 3px;
+}
+
+.category-link-card {
+  display: flex;
+  flex-direction: column;
+  padding: 1.4rem;
+  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.72);
+  transition: transform 0.3s ease, background-color 0.3s ease;
+  text-decoration: none;
+  color: inherit;
+}
+
+.category-link-card:hover,
+.category-link-card:focus-visible {
+  transform: translateY(-4px);
+  background: rgba(255, 255, 255, 0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+

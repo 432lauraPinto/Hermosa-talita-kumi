@@ -43,10 +43,11 @@ export default function Footer() {
           <h4 style={{ color: '#F7DFA8', fontSize: '1rem', marginBottom: '0.75rem' }}>Navegación</h4>
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', fontSize: '0.9rem', color: '#F6C6D3' }}>
             <Link to="/">Inicio</Link>
-            <Link to="/servicios">Servicios y precios</Link>
-            <Link to="/sucursales">Nuestras 4 sucursales</Link>
+            <Link to="/servicios">Servicios</Link>
+            <Link to="/productos">Productos</Link>
+            <Link to="/promociones">Promociones</Link>
+            <Link to="/sucursales">Nuestras sucursales</Link>
             <Link to="/reservar">Agendar una cita</Link>
-            <Link to="/login">Acceso de clientes y personal</Link>
           </div>
         </div>
 

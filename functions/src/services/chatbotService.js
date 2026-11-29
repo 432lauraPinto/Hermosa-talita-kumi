@@ -96,15 +96,20 @@ async function responderLocalFallback({ mensaje, uid = null }) {
     return `Nuestras sedes oficiales de HERMOSA TALITA KUMI:\n${texto}`;
   }
 
-  // 3. Promociones
+  // 3. Promociones (globales, sin mención de sucursales)
   if (/(promo|promocion|descuento|oferta)/.test(norm)) {
     if (promociones.length === 0) {
-      return 'Por el momento no tenemos promociones activas publicadas, pero puedes ver nuestro catálogo completo de servicios y precios.';
+      return 'Por el momento no tenemos promociones activas publicadas, pero puedes consultar nuestro catálogo de servicios y precios.';
     }
     const texto = promociones
-      .map((p) => `• ${p.titulo}: ${p.descripcion} (${p.descuento}) — Vigencia: ${p.vigencia}`)
+      .map(
+        (p) =>
+          `• ${p.titulo}: ${formatearBs(p.precioPromocional || p.precioPromo || 0)} (antes ${formatearBs(
+            p.precioHabitual || p.precioRegular || 0
+          )}, -${p.porcentajeDescuento || 0}%) — Vigencia: ${p.vigencia}`
+      )
       .join('\n');
-    return `Estas son nuestras promociones vigentes:\n${texto}`;
+    return `Promociones vigentes para todos nuestros clientes:\n${texto}`;
   }
 
   // 4. Coincidencia específica de un servicio o pregunta de precios

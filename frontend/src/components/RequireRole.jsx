@@ -2,8 +2,8 @@ import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 
-export default function RequireRole({ roles = [], children }) {
-  const { user, role, loading } = useAuth();
+export default function RequireRole({ roles = [], allowPendingMfa = false, children }) {
+  const { user, role, loading, mfaPending } = useAuth();
   const location = useLocation();
 
   if (loading) {
@@ -16,6 +16,10 @@ export default function RequireRole({ roles = [], children }) {
 
   if (!user) {
     return <Navigate to="/login" state={{ from: location.pathname }} replace />;
+  }
+
+  if (mfaPending && !allowPendingMfa) {
+    return <Navigate to="/verificar-2fa" state={{ from: location.pathname }} replace />;
   }
 
   if (roles.length > 0 && !roles.includes(role)) {

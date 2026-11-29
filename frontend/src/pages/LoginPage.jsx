@@ -4,17 +4,20 @@ import { USE_EMULATORS } from '../firebase';
 import { useAuth } from '../context/AuthContext';
 import { traducirErrorAuth } from '../utils/authErrors';
 import { validarEmail } from '../utils/validators';
+import { prepararAudioEnInteraccion } from '../utils/soundAlert';
 import { LogIn, KeyRound, Eye, EyeOff, Mail, X } from 'lucide-react';
 
 const CUENTAS_DEMO = [
-  { label: 'Admin General', email: 'admin@talitakumi.com', pass: 'Admin123!' },
-  { label: 'Encargada Villa Fátima', email: 'encargado.villafatima@talitakumi.com', pass: 'Encargado123!' },
-  { label: 'Encargada UPEA', email: 'encargado.upea@talitakumi.com', pass: 'Encargado123!' },
-  { label: 'Cliente Demo', email: 'cliente@talitakumi.com', pass: 'Cliente123!' },
+  { label: 'Admin General', sub: 'Todas las sedes', email: 'admin@talitakumi.com', pass: 'Admin123!' },
+  { label: 'Encargada Villa Fátima', sub: 'La Paz', email: 'encargado.villafatima@talitakumi.com', pass: 'Encargado123!' },
+  { label: 'Encargada UPEA', sub: 'El Alto', email: 'encargado.upea@talitakumi.com', pass: 'Encargado123!' },
+  { label: 'Encargada Ceja', sub: 'El Alto', email: 'encargado.ceja@talitakumi.com', pass: 'Encargado123!' },
+  { label: 'Encargada Max Paredes', sub: 'La Paz', email: 'encargado.maxparedes@talitakumi.com', pass: 'Encargado123!' },
+  { label: 'Cliente Demo', sub: 'María González', email: 'cliente@talitakumi.com', pass: 'Cliente123!' },
 ];
 
 export default function LoginPage() {
-  const { login, resetPassword, authNotice, clearAuthNotice } = useAuth();
+  const { user, isStaff, login, logout, resetPassword, authNotice, clearAuthNotice } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -31,12 +34,12 @@ export default function LoginPage() {
   const [resetMsg, setResetMsg] = useState('');
   const [resetError, setResetError] = useState('');
 
-  async function handleSubmit(e) {
-    e.preventDefault();
+  async function autenticarYRedirigir(correoRaw, passRaw) {
     setError('');
     clearAuthNotice();
+    prepararAudioEnInteraccion();
 
-    const checkMail = validarEmail(email);
+    const checkMail = validarEmail(correoRaw);
     if (!checkMail.valido) {
       setError(checkMail.motivo);
       return;
@@ -44,9 +47,14 @@ export default function LoginPage() {
 
     setSubmitting(true);
     try {
-      const { profile } = await login(checkMail.valor, password);
+      const { profile, mfaPending } = await login(checkMail.valor, passRaw);
       const role = profile?.role || 'cliente';
       const from = location.state?.from;
+
+      if (mfaPending) {
+        navigate('/verificar-2fa', { state: { from }, replace: true });
+        return;
+      }
 
       if (role === 'admin' || role === 'encargado') {
         const destino = from && from.startsWith('/panel') ? from : '/panel';
@@ -65,6 +73,17 @@ export default function LoginPage() {
     }
   }
 
+  async function handleSubmit(e) {
+    e.preventDefault();
+    await autenticarYRedirigir(email, password);
+  }
+
+  async function handleAccesoDemo(cuenta) {
+    setEmail(cuenta.email);
+    setPassword(cuenta.pass);
+    await autenticarYRedirigir(cuenta.email, cuenta.pass);
+  }
+
   async function handleResetSubmit(e) {
     e.preventDefault();
     setResetError('');
@@ -79,7 +98,6 @@ export default function LoginPage() {
     setResetLoading(true);
     try {
       await resetPassword(checkMail.valor);
-      // Mensaje neutral anti-enumeración de cuentas
       setResetMsg(
         'Si existe una cuenta asociada a ese correo, recibirás un enlace para restablecer tu contraseña.'
       );
@@ -97,7 +115,7 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="container" style={{ padding: '3rem 1.5rem', maxWidth: '500px' }}>
+    <div className="container" style={{ padding: '3rem 1.5rem', maxWidth: '520px' }}>
       <div className="card-elegant" style={{ padding: '2.2rem' }}>
         <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
           <h1 style={{ fontSize: '1.9rem', color: '#C46A86' }}>Iniciar sesión</h1>
@@ -105,6 +123,43 @@ export default function LoginPage() {
             Accede a tus citas, historial o panel administrativo.
           </p>
         </div>
+
+        {user && (
+          <div
+            className="badge badge-gold"
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: '0.75rem',
+              flexWrap: 'wrap',
+              padding: '0.75rem 1rem',
+              borderRadius: '12px',
+              marginBottom: '1rem',
+            }}
+          >
+            <span style={{ fontSize: '0.84rem' }}>
+              Sesión activa: <strong>{user.nombre}</strong> ({user.role})
+            </span>
+            <div style={{ display: 'flex', gap: '0.45rem' }}>
+              <Link
+                to={isStaff ? '/panel' : '/mis-citas'}
+                className="btn-primary"
+                style={{ padding: '0.32rem 0.75rem', fontSize: '0.78rem' }}
+              >
+                Ir a mi cuenta
+              </Link>
+              <button
+                type="button"
+                onClick={() => logout()}
+                className="btn-secondary"
+                style={{ padding: '0.32rem 0.75rem', fontSize: '0.78rem' }}
+              >
+                Cerrar sesión
+              </button>
+            </div>
+          </div>
+        )}
 
         {(error || authNotice) && (
           <div
@@ -115,7 +170,11 @@ export default function LoginPage() {
           </div>
         )}
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        <form
+          onSubmit={handleSubmit}
+          autoComplete={USE_EMULATORS ? 'off' : 'on'}
+          style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}
+        >
           <div>
             <label style={{ display: 'block', fontSize: '0.86rem', fontWeight: 700, marginBottom: '0.35rem' }}>
               Correo electrónico
@@ -123,7 +182,7 @@ export default function LoginPage() {
             <input
               type="email"
               required
-              autoComplete="email"
+              autoComplete={USE_EMULATORS ? 'off' : 'email'}
               className="form-control"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -151,7 +210,7 @@ export default function LoginPage() {
               <input
                 type={showPass ? 'text' : 'password'}
                 required
-                autoComplete="current-password"
+                autoComplete={USE_EMULATORS ? 'new-password' : 'current-password'}
                 className="form-control"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -189,7 +248,7 @@ export default function LoginPage() {
           </Link>
         </div>
 
-        {/* Accesos rápidos visibles ÚNICAMENTE en modo emulador local */}
+        {/* Accesos directos visibles ÚNICAMENTE en modo emulador local */}
         {USE_EMULATORS && (
           <div style={{ marginTop: '1.75rem', paddingTop: '1.25rem', borderTop: '1px dashed #E5B9C7' }}>
             <div
@@ -203,21 +262,18 @@ export default function LoginPage() {
                 gap: '0.35rem',
               }}
             >
-              <KeyRound size={14} /> Accesos demo del emulador local (seed.js)
+              <KeyRound size={14} /> Acceso directo de prueba (1 clic — emulador local)
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.5rem' }}>
               {CUENTAS_DEMO.map((c) => (
                 <button
                   key={c.email}
                   type="button"
-                  onClick={() => {
-                    setEmail(c.email);
-                    setPassword(c.pass);
-                    setError('');
-                  }}
+                  disabled={submitting}
+                  onClick={() => handleAccesoDemo(c)}
                   style={{
                     textAlign: 'left',
-                    padding: '0.5rem 0.7rem',
+                    padding: '0.55rem 0.7rem',
                     borderRadius: '10px',
                     border: '1px solid #F6C6D3',
                     backgroundColor: '#FFF9F6',

@@ -6,7 +6,7 @@ const {
   assertSucceeds,
   assertFails,
 } = require('@firebase/rules-unit-testing');
-const { doc, getDoc, setDoc, updateDoc } = require('firebase/firestore');
+const { collection, deleteDoc, doc, getDoc, getDocs, query, setDoc, updateDoc, where } = require('firebase/firestore');
 
 const PROJECT_ID = 'demo-hermosa-talita-kumi';
 
@@ -116,6 +116,33 @@ beforeEach(async () => {
     await setDoc(doc(db, 'chats', 'chat-1'), {
       uid: 'cli-a',
     });
+    await setDoc(doc(db, 'ocupacion', 'villa-fatima_2026-12-01'), {
+      sucursalId: 'villa-fatima',
+      fecha: '2026-12-01',
+      bloques: [{ hora: '10:00', duracionMin: 60, estado: 'pendiente' }],
+    });
+    await setDoc(doc(db, 'promociones', 'promo-1'), {
+      titulo: 'Promo Global',
+      precioHabitual: 200,
+      precioPromocional: 150,
+      porcentajeDescuento: 25,
+      activa: true,
+    });
+    await setDoc(doc(db, 'disponibilidad_productos', 'p1'), {
+      productoId: 'p1',
+      sucursalesDisponibles: { 'villa-fatima': true, upea: false },
+    });
+    await setDoc(doc(db, 'solicitudes_producto', 'sol-a-vf'), {
+      clienteId: 'cli-a',
+      sucursalPreferida: 'villa-fatima',
+      estado: 'recibida',
+    });
+    await setDoc(doc(db, 'avisos', 'aviso-vf'), {
+      destinatarioUid: 'enc-vf',
+      sucursalId: 'villa-fatima',
+      mensaje: 'Nueva reserva',
+      leido: false,
+    });
   });
 });
 
@@ -191,5 +218,123 @@ describe('Reglas de seguridad de Firestore (firestore.rules)', () => {
     await assertSucceeds(getDoc(doc(adminDb, 'chats', 'chat-1')));
 
     await assertFails(updateDoc(doc(inactivoDb, 'users', 'cli-inactivo'), { nombre: 'Hack' }));
+  });
+
+  it('ocupacion exige sesión; promociones y disponibilidad_productos bloquean escritura cliente; avisos y solicitudes respetan rol/sede', async () => {
+    const anonDb = testEnv.unauthenticatedContext().firestore();
+    const cliADb = testEnv.authenticatedContext('cli-a').firestore();
+    const cliBDb = testEnv.authenticatedContext('cli-b').firestore();
+    const encDb = testEnv.authenticatedContext('enc-vf').firestore();
+    const adminDb = testEnv.authenticatedContext('admin-1').firestore();
+
+    // Ocupación: denegada sin sesión, permitida con sesión, escritura bloqueada
+    await assertFails(getDoc(doc(anonDb, 'ocupacion', 'villa-fatima_2026-12-01')));
+    await assertSucceeds(getDoc(doc(cliADb, 'ocupacion', 'villa-fatima_2026-12-01')));
+    await assertFails(setDoc(doc(adminDb, 'ocupacion', 'villa-fatima_2026-12-01'), { bloques: [] }));
+
+    // Promociones y disponibilidad_productos: lectura pública, escritura bloqueada incluso para admin (solo Functions)
+    await assertSucceeds(getDoc(doc(anonDb, 'promociones', 'promo-1')));
+    await assertFails(updateDoc(doc(adminDb, 'promociones', 'promo-1'), { porcentajeDescuento: 90 }));
+    await assertSucceeds(getDoc(doc(anonDb, 'disponibilidad_productos', 'p1')));
+    await assertFails(updateDoc(doc(adminDb, 'disponibilidad_productos', 'p1'), { disponibleGeneral: false }));
+
+    // Solicitudes de producto: dueño y staff de sede leen, otro cliente no
+    await assertSucceeds(getDoc(doc(cliADb, 'solicitudes_producto', 'sol-a-vf')));
+    await assertSucceeds(getDoc(doc(encDb, 'solicitudes_producto', 'sol-a-vf')));
+    await assertFails(getDoc(doc(cliBDb, 'solicitudes_producto', 'sol-a-vf')));
+
+    // Avisos internos: solo destinatario staff de esa sede
+    await assertSucceeds(getDoc(doc(encDb, 'avisos', 'aviso-vf')));
+    await assertFails(getDoc(doc(cliADb, 'avisos', 'aviso-vf')));
+    await assertFails(getDoc(doc(adminDb, 'avisos', 'aviso-vf')));
+
+    // Preferencias de sonido: solo el propio usuario con booleano válido
+    await assertSucceeds(setDoc(doc(encDb, 'preferencias_usuario', 'enc-vf'), { alertaSonoraReservas: false }));
+    await assertFails(setDoc(doc(cliADb, 'preferencias_usuario', 'enc-vf'), { alertaSonoraReservas: false }));
+
+    // Consultas LIST de encargado (las que usa el Panel en tiempo real)
+    await assertSucceeds(
+      getDocs(query(collection(encDb, 'avisos'), where('destinatarioUid', '==', 'enc-vf'), where('sucursalId', '==', 'villa-fatima')))
+    );
+    await assertSucceeds(
+      getDocs(query(collection(encDb, 'avisos'), where('destinatarioUid', '==', 'enc-vf'), where('sucursalId', 'in', ['villa-fatima'])))
+    );
+    await assertFails(
+      getDocs(query(collection(encDb, 'avisos'), where('destinatarioUid', '==', 'enc-vf')))
+    );
+    await assertSucceeds(
+      getDocs(query(collection(encDb, 'inventario'), where('sucursalId', '==', 'villa-fatima')))
+    );
+    await assertFails(
+      getDocs(query(collection(encDb, 'inventario'), where('sucursalId', '==', 'upea')))
+    );
+    await assertSucceeds(
+      getDocs(query(collection(encDb, 'citas'), where('sucursalId', '==', 'villa-fatima')))
+    );
+    await assertFails(
+      getDocs(query(collection(encDb, 'citas'), where('sucursalId', '==', 'upea')))
+    );
+  });
+
+  it('2FA (mfa_config / mfa_sessions): bloquea datos operativos sin sesión verificada, desbloquea con auth_time y permite reset admin', async () => {
+    const AUTH_TIME = 1795800000;
+    const encMfaDb = testEnv.authenticatedContext('enc-vf', { auth_time: AUTH_TIME }).firestore();
+    const adminDb = testEnv.authenticatedContext('admin-1', { auth_time: AUTH_TIME }).firestore();
+    const cliDb = testEnv.authenticatedContext('cli-a', { auth_time: AUTH_TIME }).firestore();
+
+    // Activar mfa_config para enc-vf SIN mfa_sessions todavía
+    await assertSucceeds(
+      setDoc(doc(encMfaDb, 'mfa_config', 'enc-vf'), {
+        enabled: true,
+        secretB32: 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',
+        backupCodesHash: [],
+        failedAttempts: 0,
+        lockedUntil: null,
+        lastUsedStep: null,
+      })
+    );
+
+    // Nadie más (ni admin ni otro cliente) puede leer mfa_config de enc-vf
+    await assertFails(getDoc(doc(adminDb, 'mfa_config', 'enc-vf')));
+    await assertFails(getDoc(doc(cliDb, 'mfa_config', 'enc-vf')));
+
+    // Mientras NO exista mfa_sessions con verifiedAuthTime == auth_time, enc-vf queda bloqueado en citas e inventario
+    await assertFails(getDoc(doc(encMfaDb, 'citas', 'cita-a-vf')));
+    await assertFails(getDoc(doc(encMfaDb, 'inventario', 'villa-fatima_p1')));
+
+    // Pero sí puede leer su propio perfil y su propia mfa_config para completar 2FA
+    await assertSucceeds(getDoc(doc(encMfaDb, 'users', 'enc-vf')));
+    await assertSucceeds(getDoc(doc(encMfaDb, 'mfa_config', 'enc-vf')));
+
+    // No puede guardar un verifiedAuthTime falso distinto a su auth_time
+    await assertFails(
+      setDoc(doc(encMfaDb, 'mfa_sessions', 'enc-vf'), {
+        verifiedAuthTime: AUTH_TIME - 100,
+        verifiedAt: new Date(),
+      })
+    );
+
+    // Al verificar 2FA para su auth_time actual, se desbloquea acceso operativo
+    await assertSucceeds(
+      setDoc(doc(encMfaDb, 'mfa_sessions', 'enc-vf'), {
+        verifiedAuthTime: AUTH_TIME,
+        verifiedAt: new Date(),
+      })
+    );
+    await assertSucceeds(getDoc(doc(encMfaDb, 'citas', 'cita-a-vf')));
+    await assertSucceeds(getDoc(doc(encMfaDb, 'inventario', 'villa-fatima_p1')));
+
+    // En un nuevo login (nuevo auth_time), vuelve a quedar bloqueado automáticamente
+    const encNuevoLoginDb = testEnv.authenticatedContext('enc-vf', { auth_time: AUTH_TIME + 500 }).firestore();
+    await assertFails(getDoc(doc(encNuevoLoginDb, 'citas', 'cita-a-vf')));
+
+    // El admin puede restablecer (eliminar) el 2FA de enc-vf sin leer su secreto y bajar mfaEnabled a false
+    await assertSucceeds(deleteDoc(doc(adminDb, 'mfa_config', 'enc-vf')));
+    await assertSucceeds(deleteDoc(doc(adminDb, 'mfa_sessions', 'enc-vf')));
+    await assertSucceeds(updateDoc(doc(adminDb, 'users', 'enc-vf'), { mfaEnabled: false }));
+    await assertFails(updateDoc(doc(adminDb, 'users', 'enc-vf'), { mfaEnabled: true }));
+
+    // Tras reset administrativo, enc-vf recupera acceso inmediato
+    await assertSucceeds(getDoc(doc(encNuevoLoginDb, 'citas', 'cita-a-vf')));
   });
 });

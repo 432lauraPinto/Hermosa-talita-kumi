@@ -1,11 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db, callFn } from '../../firebase';
+import { useAuth } from '../../context/AuthContext';
 import { useBranch } from '../../context/BranchContext';
 import { extraerMensajeError, formatBs, formatFecha, formatFechaHora, hoyBoliviaStr } from '../../utils/format';
 import { Plus, CreditCard } from 'lucide-react';
 
 export default function ClientsTreatmentsPage() {
+  const { user, isEncargado } = useAuth();
   const { sucursalActivaId, sucursalActiva } = useBranch();
   const [clientes, setClientes] = useState([]);
   const [servicios, setServicios] = useState([]);
@@ -27,20 +29,32 @@ export default function ClientsTreatmentsPage() {
   const [msg, setMsg] = useState('');
 
   useEffect(() => {
-    const u1 = onSnapshot(collection(db, 'users'), (snap) => {
-      const cl = snap.docs
-        .map((d) => ({ uid: d.id, ...d.data() }))
-        .filter((u) => u.role === 'cliente');
-      setClientes(cl);
-      if (cl.length > 0) setTratForm((f) => (f.clienteId ? f : { ...f, clienteId: cl[0].uid }));
-    });
-    const u2 = onSnapshot(collection(db, 'servicios'), (snap) => {
-      const sv = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((s) => s.activo !== false);
-      setServicios(sv);
-      if (sv.length > 0) {
-        setTratForm((f) => (f.servicioId ? f : { ...f, servicioId: sv[0].id, total: sv[0].precio }));
+    const u1 = onSnapshot(
+      collection(db, 'users'),
+      (snap) => {
+        const cl = snap.docs
+          .map((d) => ({ uid: d.id, ...d.data() }))
+          .filter((u) => u.role === 'cliente');
+        setClientes(cl);
+        if (cl.length > 0) setTratForm((f) => (f.clienteId ? f : { ...f, clienteId: cl[0].uid }));
+      },
+      (err) => {
+        console.warn('[ClientsTreatmentsPage] Error leyendo clientes:', err.message);
       }
-    });
+    );
+    const u2 = onSnapshot(
+      collection(db, 'servicios'),
+      (snap) => {
+        const sv = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((s) => s.activo !== false);
+        setServicios(sv);
+        if (sv.length > 0) {
+          setTratForm((f) => (f.servicioId ? f : { ...f, servicioId: sv[0].id, total: sv[0].precio }));
+        }
+      },
+      (err) => {
+        console.warn('[ClientsTreatmentsPage] Error leyendo servicios:', err.message);
+      }
+    );
     return () => {
       u1();
       u2();
@@ -49,6 +63,7 @@ export default function ClientsTreatmentsPage() {
 
   useEffect(() => {
     if (!sucursalActivaId) return;
+    if (isEncargado && !user?.sucursales?.includes(sucursalActivaId)) return;
     const u1 = onSnapshot(
       query(collection(db, 'tratamientos'), where('sucursalId', '==', sucursalActivaId)),
       (snap) => {
@@ -57,6 +72,10 @@ export default function ClientsTreatmentsPage() {
             .map((d) => ({ id: d.id, ...d.data() }))
             .sort((a, b) => (b.fecha || '').localeCompare(a.fecha || ''))
         );
+      },
+      (err) => {
+        console.warn('[ClientsTreatmentsPage] Error leyendo tratamientos:', err.message);
+        setError(extraerMensajeError(err));
       }
     );
     const u2 = onSnapshot(
@@ -67,13 +86,17 @@ export default function ClientsTreatmentsPage() {
             .map((d) => ({ id: d.id, ...d.data() }))
             .sort((a, b) => (b.fecha?.toMillis?.() || 0) - (a.fecha?.toMillis?.() || 0))
         );
+      },
+      (err) => {
+        console.warn('[ClientsTreatmentsPage] Error leyendo pagos:', err.message);
+        setError(extraerMensajeError(err));
       }
     );
     return () => {
       u1();
       u2();
     };
-  }, [sucursalActivaId]);
+  }, [sucursalActivaId, isEncargado, user?.sucursales]);
 
   async function crearTratamiento(e) {
     e.preventDefault();
@@ -199,7 +222,7 @@ export default function ClientsTreatmentsPage() {
         <input
           type="text"
           className="form-control"
-          placeholder="Notas clínicas / observaciones del tratamiento"
+          placeholder="Observaciones estéticas del tratamiento"
           value={tratForm.notas}
           onChange={(e) => setTratForm({ ...tratForm, notas: e.target.value })}
         />

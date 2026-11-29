@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db, callFn } from '../../firebase';
+import { useAuth } from '../../context/AuthContext';
 import { useBranch } from '../../context/BranchContext';
 import {
   etiquetaEstadoCita,
@@ -12,6 +13,7 @@ import {
 import { Plus, Calendar, Clock, Phone } from 'lucide-react';
 
 export default function AgendaPage() {
+  const { user, isEncargado } = useAuth();
   const { sucursalActivaId, sucursalActiva } = useBranch();
   const [fechaFiltro, setFechaFiltro] = useState(hoyBoliviaStr());
   const [verTodasFechas, setVerTodasFechas] = useState(false);
@@ -38,35 +40,55 @@ export default function AgendaPage() {
 
   useEffect(() => {
     if (!sucursalActivaId) return;
+    if (isEncargado && !user?.sucursales?.includes(sucursalActivaId)) return;
     const constraints = [where('sucursalId', '==', sucursalActivaId)];
     if (!verTodasFechas && fechaFiltro) {
       constraints.push(where('fecha', '==', fechaFiltro));
     }
     const q = query(collection(db, 'citas'), ...constraints);
-    const unsub = onSnapshot(q, (snap) => {
-      const items = snap.docs
-        .map((d) => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => `${a.fecha} ${a.hora}`.localeCompare(`${b.fecha} ${b.hora}`));
-      setCitas(items);
-    });
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const items = snap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => `${a.fecha || ''} ${a.hora || ''}`.localeCompare(`${b.fecha || ''} ${b.hora || ''}`));
+        setCitas(items);
+      },
+      (err) => {
+        console.warn('[AgendaPage] Error leyendo citas:', err.message);
+        setError(extraerMensajeError(err));
+      }
+    );
     return () => unsub();
-  }, [sucursalActivaId, fechaFiltro, verTodasFechas]);
+  }, [sucursalActivaId, fechaFiltro, verTodasFechas, isEncargado, user?.sucursales]);
 
   useEffect(() => {
-    const u1 = onSnapshot(collection(db, 'servicios'), (snap) => {
-      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((s) => s.activo !== false);
-      setServicios(list);
-      if (list.length > 0) {
-        setForm((f) => (f.servicioId ? f : { ...f, servicioId: list[0].id }));
+    const u1 = onSnapshot(
+      collection(db, 'servicios'),
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((s) => s.activo !== false);
+        setServicios(list);
+        if (list.length > 0) {
+          setForm((f) => (f.servicioId ? f : { ...f, servicioId: list[0].id }));
+        }
+      },
+      (err) => {
+        console.warn('[AgendaPage] Error leyendo servicios:', err.message);
       }
-    });
-    const u2 = onSnapshot(collection(db, 'users'), (snap) => {
-      setClientes(
-        snap.docs
-          .map((d) => ({ uid: d.id, ...d.data() }))
-          .filter((u) => u.role === 'cliente')
-      );
-    });
+    );
+    const u2 = onSnapshot(
+      collection(db, 'users'),
+      (snap) => {
+        setClientes(
+          snap.docs
+            .map((d) => ({ uid: d.id, ...d.data() }))
+            .filter((u) => u.role === 'cliente')
+        );
+      },
+      (err) => {
+        console.warn('[AgendaPage] Error leyendo clientes:', err.message);
+      }
+    );
     return () => {
       u1();
       u2();

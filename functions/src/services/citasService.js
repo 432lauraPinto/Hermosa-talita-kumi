@@ -3,11 +3,14 @@ const { db, FieldValue } = require('../lib/firebase');
 const { registrarAuditoria } = require('../lib/audit');
 const { puedeOperarSucursal } = require('../lib/auth');
 const {
+  ESTADOS_ACTIVOS,
   generarSlotsDisponibles,
   validarHorarioCita,
   tieneCitaCruzadaCliente,
   puedeCancelarCliente,
 } = require('../lib/slots');
+const { resolverServicioParaSucursal } = require('../lib/domain');
+const { generarAvisosNuevaReserva } = require('./avisosService');
 
 const TRANSICIONES_VALIDAS = {
   pendiente: ['confirmada', 'completada', 'no_asistio', 'cancelada'],
@@ -21,6 +24,41 @@ const CANALES_VALIDOS = ['web', 'whatsapp', 'presencial', 'chatbot'];
 
 function lockIdPara(sucursalId, fecha) {
   return `${sucursalId}_${fecha}`;
+}
+
+/**
+ * Construye la proyección de ocupación pública-para-autenticados sin ningún dato de cliente (cero PII).
+ */
+function construirPayloadOcupacion(sucursalId, fecha, citasDelDia, capacidad = 2) {
+  const bloques = citasDelDia
+    .filter((c) => ESTADOS_ACTIVOS.includes(c.estado))
+    .map((c) => ({
+      hora: c.hora,
+      horaFin: c.horaFin || '',
+      duracionMin: Number(c.duracionMin) || 60,
+      estado: c.estado,
+    }))
+    .sort((a, b) => a.hora.localeCompare(b.hora));
+
+  return {
+    sucursalId,
+    fecha,
+    capacidad: Number(capacidad) || 2,
+    totalActivas: bloques.length,
+    bloques,
+    actualizadoEn: FieldValue.serverTimestamp(),
+  };
+}
+
+async function reconstruirOcupacionFueraDeTx(sucursalId, fecha) {
+  const [sucSnap, citasSnap] = await Promise.all([
+    db.collection('sucursales').doc(sucursalId).get(),
+    db.collection('citas').where('sucursalId', '==', sucursalId).where('fecha', '==', fecha).get(),
+  ]);
+  const capacidad = sucSnap.exists ? Number(sucSnap.data().capacidad || 2) : 2;
+  const citas = citasSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  const payload = construirPayloadOcupacion(sucursalId, fecha, citas, capacidad);
+  await db.collection('ocupacion').doc(lockIdPara(sucursalId, fecha)).set(payload);
 }
 
 async function consultarDisponibilidad({ sucursalId, servicioId, fecha, excluirCitaId = null }) {
@@ -42,8 +80,9 @@ async function consultarDisponibilidad({ sucursalId, servicioId, fecha, excluirC
 
   const sucursal = { id: sucSnap.id, ...sucSnap.data() };
   const servicio = { id: servSnap.id, ...servSnap.data() };
+  const efectivo = resolverServicioParaSucursal(servicio, sucursalId);
 
-  if (Array.isArray(servicio.sucursales) && !servicio.sucursales.includes(sucursalId)) {
+  if (!efectivo.disponible) {
     throw new HttpsError('failed-precondition', 'El servicio no está disponible en la sucursal seleccionada.');
   }
 
@@ -59,7 +98,7 @@ async function consultarDisponibilidad({ sucursalId, servicioId, fecha, excluirC
     fecha,
     horario: sucursal.horario,
     capacidad: sucursal.capacidad || 2,
-    duracionMin: servicio.duracionMin || 60,
+    duracionMin: efectivo.duracionMin,
     citasExistentes,
     excluirCitaId,
   });
@@ -70,8 +109,8 @@ async function consultarDisponibilidad({ sucursalId, servicioId, fecha, excluirC
     servicio: {
       id: servicio.id,
       nombre: servicio.nombre,
-      precio: servicio.precio,
-      duracionMin: servicio.duracionMin,
+      precio: efectivo.precio,
+      duracionMin: efectivo.duracionMin,
     },
   };
 }
@@ -87,6 +126,7 @@ async function crearCitaCore({
   hora,
   canal = 'web',
   notas = '',
+  promocionId = null,
 }) {
   if (!sucursalId || !servicioId || !fecha || !hora) {
     throw new HttpsError('invalid-argument', 'Faltan datos obligatorios: sucursalId, servicioId, fecha y hora.');
@@ -119,7 +159,6 @@ async function crearCitaCore({
     }
   }
 
-  // Si hay clienteId, cargar su perfil para snapshot de nombre/teléfono
   if (clienteIdFinal) {
     const cliSnap = await db.collection('users').doc(clienteIdFinal).get();
     if (!cliSnap.exists) {
@@ -133,14 +172,14 @@ async function crearCitaCore({
   const sucRef = db.collection('sucursales').doc(sucursalId);
   const servRef = db.collection('servicios').doc(servicioId);
   const lockRef = db.collection('agendaLocks').doc(lockIdPara(sucursalId, fecha));
+  const ocupRef = db.collection('ocupacion').doc(lockIdPara(sucursalId, fecha));
+  const promoRef = promocionId ? db.collection('promociones').doc(String(promocionId)) : null;
 
   const citaCreada = await db.runTransaction(async (tx) => {
-    // 1. Todas las lecturas primero (requisito estricto de Firestore)
-    const [sucSnap, servSnap, lockSnap] = await Promise.all([
-      tx.get(sucRef),
-      tx.get(servRef),
-      tx.get(lockRef),
-    ]);
+    const lecturas = [tx.get(sucRef), tx.get(servRef), tx.get(lockRef)];
+    if (promoRef) lecturas.push(tx.get(promoRef));
+
+    const [sucSnap, servSnap, lockSnap, promoSnap] = await Promise.all(lecturas);
 
     if (!sucSnap.exists || sucSnap.data().activa === false) {
       throw new HttpsError('not-found', 'Sucursal no encontrada o inactiva.');
@@ -151,9 +190,20 @@ async function crearCitaCore({
 
     const sucursal = sucSnap.data();
     const servicio = servSnap.data();
+    const efectivo = resolverServicioParaSucursal(servicio, sucursalId);
 
-    if (Array.isArray(servicio.sucursales) && !servicio.sucursales.includes(sucursalId)) {
+    if (!efectivo.disponible) {
       throw new HttpsError('failed-precondition', 'El servicio seleccionado no está habilitado en esa sucursal.');
+    }
+
+    let precioFinal = efectivo.precio;
+    let promocionAplicada = null;
+    if (promoSnap && promoSnap.exists && promoSnap.data().activa !== false) {
+      const pData = promoSnap.data();
+      if (Number(pData.precioPromocional) > 0) {
+        precioFinal = Number(pData.precioPromocional);
+        promocionAplicada = { id: promoSnap.id, titulo: pData.titulo, porcentajeDescuento: pData.porcentajeDescuento };
+      }
     }
 
     const citasSucursalQuery = db
@@ -174,8 +224,7 @@ async function crearCitaCore({
     const citasExistentes = citasSucSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     const citasCliente = citasCliSnap ? citasCliSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
 
-    // 2. Validar horario y capacidad con lógica pura
-    const duracionMin = Number(servicio.duracionMin) || 60;
+    const duracionMin = efectivo.duracionMin;
     const validacion = validarHorarioCita({
       fecha,
       hora,
@@ -191,7 +240,6 @@ async function crearCitaCore({
       throw new HttpsError(code, validacion.motivo);
     }
 
-    // 3. El cliente no puede tener dos citas cruzadas (en ninguna sucursal)
     if (
       clienteIdFinal &&
       tieneCitaCruzadaCliente({
@@ -207,7 +255,6 @@ async function crearCitaCore({
       );
     }
 
-    // 4. Escrituras atómicas: lock + cita + auditoría
     const prevRev = lockSnap.exists ? Number(lockSnap.data().rev || 0) : 0;
     tx.set(
       lockRef,
@@ -229,7 +276,8 @@ async function crearCitaCore({
       sucursalNombre: sucursal.nombre,
       servicioId,
       servicioNombre: servicio.nombre,
-      precio: Number(servicio.precio || 0),
+      precio: precioFinal,
+      promocionAplicada,
       fecha,
       hora,
       horaFin: validacion.horaFin,
@@ -244,6 +292,15 @@ async function crearCitaCore({
     };
 
     tx.set(citaRef, citaDoc);
+
+    // Actualizar proyección de ocupación en tiempo real (sin PII)
+    const ocupPayload = construirPayloadOcupacion(
+      sucursalId,
+      fecha,
+      [...citasExistentes, { id: citaRef.id, ...citaDoc }],
+      sucursal.capacidad || 2
+    );
+    tx.set(ocupRef, ocupPayload);
 
     await registrarAuditoria(
       {
@@ -261,6 +318,22 @@ async function crearCitaCore({
 
     return { id: citaRef.id, ...citaDoc };
   });
+
+  // Generar avisos internos persistentes solo tras guardar la reserva exitosamente
+  try {
+    await generarAvisosNuevaReserva({
+      reservaId: citaCreada.id,
+      sucursalId: citaCreada.sucursalId,
+      sucursalNombre: citaCreada.sucursalNombre,
+      servicioNombre: citaCreada.servicioNombre,
+      fecha: citaCreada.fecha,
+      hora: citaCreada.hora,
+      estado: citaCreada.estado,
+      clienteNombre: citaCreada.clienteNombre,
+    });
+  } catch (err) {
+    console.warn('[crearCitaCore] No se pudieron generar avisos internos:', err.message);
+  }
 
   return citaCreada;
 }
@@ -298,13 +371,12 @@ async function modificarCitaCore({ actor, citaId, fecha, hora, sucursalId = null
     }
   }
 
-  // Bloquear ambos días/sucursales en orden determinista para evitar deadlocks
   const lockIds = Array.from(
     new Set([lockIdPara(preData.sucursalId, preData.fecha), lockIdPara(nuevaSucursalId, fecha)])
   ).sort();
   const lockRefs = lockIds.map((id) => db.collection('agendaLocks').doc(id));
 
-  return await db.runTransaction(async (tx) => {
+  const actualizada = await db.runTransaction(async (tx) => {
     const sucRef = db.collection('sucursales').doc(nuevaSucursalId);
     const servRef = db.collection('servicios').doc(nuevoServicioId);
 
@@ -334,6 +406,11 @@ async function modificarCitaCore({ actor, citaId, fecha, hora, sucursalId = null
 
     const sucursal = sucSnap.data();
     const servicio = servSnap.data();
+    const efectivo = resolverServicioParaSucursal(servicio, nuevaSucursalId);
+
+    if (!efectivo.disponible) {
+      throw new HttpsError('failed-precondition', 'El servicio no está disponible en esa sucursal.');
+    }
 
     const citasSucQuery = db
       .collection('citas')
@@ -353,7 +430,7 @@ async function modificarCitaCore({ actor, citaId, fecha, hora, sucursalId = null
     const citasExistentes = citasSucSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
     const citasCliente = citasCliSnap ? citasCliSnap.docs.map((d) => ({ id: d.id, ...d.data() })) : [];
 
-    const duracionMin = Number(servicio.duracionMin) || 60;
+    const duracionMin = efectivo.duracionMin;
     const validacion = validarHorarioCita({
       fecha,
       hora,
@@ -386,7 +463,6 @@ async function modificarCitaCore({ actor, citaId, fecha, hora, sucursalId = null
       );
     }
 
-    // Actualizar locks
     lockRefs.forEach((ref, idx) => {
       const snap = lockSnaps[idx];
       const prevRev = snap.exists ? Number(snap.data().rev || 0) : 0;
@@ -398,7 +474,7 @@ async function modificarCitaCore({ actor, citaId, fecha, hora, sucursalId = null
       sucursalNombre: sucursal.nombre,
       servicioId: nuevoServicioId,
       servicioNombre: servicio.nombre,
-      precio: Number(servicio.precio || 0),
+      precio: efectivo.precio,
       fecha,
       hora,
       horaFin: validacion.horaFin,
@@ -428,6 +504,14 @@ async function modificarCitaCore({ actor, citaId, fecha, hora, sucursalId = null
 
     return { id: citaId, ...actual, ...cambios };
   });
+
+  // Sincronizar ocupación de fecha/sucursal anterior y nueva
+  await reconstruirOcupacionFueraDeTx(preData.sucursalId, preData.fecha);
+  if (preData.sucursalId !== nuevaSucursalId || preData.fecha !== fecha) {
+    await reconstruirOcupacionFueraDeTx(nuevaSucursalId, fecha);
+  }
+
+  return actualizada;
 }
 
 async function cancelarCitaCore({ actor, citaId, motivo = '' }) {
@@ -467,6 +551,8 @@ async function cancelarCitaCore({ actor, citaId, motivo = '' }) {
     canceladaPor: actor.uid || 'n8n',
     actualizadoEn: FieldValue.serverTimestamp(),
   });
+
+  await reconstruirOcupacionFueraDeTx(cita.sucursalId, cita.fecha);
 
   await registrarAuditoria({
     accion: 'CITA_CANCELADA',
@@ -510,6 +596,8 @@ async function cambiarEstadoCitaCore({ actor, citaId, nuevoEstado }) {
     estado: nuevoEstado,
     actualizadoEn: FieldValue.serverTimestamp(),
   });
+
+  await reconstruirOcupacionFueraDeTx(cita.sucursalId, cita.fecha);
 
   await registrarAuditoria({
     accion: 'CITA_CAMBIO_ESTADO',

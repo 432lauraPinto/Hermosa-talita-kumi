@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { collection, onSnapshot } from 'firebase/firestore';
 import { db, callFn } from '../../firebase';
 import { useBranch } from '../../context/BranchContext';
+import { resetearMfaAdmin } from '../../services/mfaAdapter';
 import { extraerMensajeError } from '../../utils/format';
 import { UserPlus } from 'lucide-react';
 
@@ -72,6 +73,20 @@ export default function UsersAdminPage() {
     }
   }
 
+  async function handleResetMfa(u) {
+    if (!window.confirm(`¿Deseas restablecer (desactivar) el 2FA de ${u.nombre} (${u.email})?`)) {
+      return;
+    }
+    setError('');
+    setMsg('');
+    try {
+      await resetearMfaAdmin(u.uid);
+      setMsg(`Se restableció el 2FA de ${u.nombre}. Ahora podrá iniciar sesión solo con su contraseña y volver a configurarlo.`);
+    } catch (err) {
+      setError(extraerMensajeError(err));
+    }
+  }
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
       {error && <div className="badge badge-danger" style={{ display: 'block', padding: '0.8rem 1rem', borderRadius: '12px' }}>{error}</div>}
@@ -129,6 +144,7 @@ export default function UsersAdminPage() {
               <th style={{ padding: '0.7rem' }}>Usuario</th>
               <th style={{ padding: '0.7rem' }}>Rol</th>
               <th style={{ padding: '0.7rem' }}>Sucursales</th>
+              <th style={{ padding: '0.7rem' }}>2FA</th>
               <th style={{ padding: '0.7rem' }}>Estado</th>
             </tr>
           </thead>
@@ -183,6 +199,23 @@ export default function UsersAdminPage() {
                   ) : (
                     '—'
                   )}
+                </td>
+                <td style={{ padding: '0.7rem' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', flexWrap: 'wrap' }}>
+                    <span className={u.mfaEnabled ? 'badge badge-success' : 'badge'}>
+                      {u.mfaEnabled ? 'Activo' : 'Inactivo'}
+                    </span>
+                    {u.mfaEnabled && (
+                      <button
+                        type="button"
+                        onClick={() => handleResetMfa(u)}
+                        className="badge badge-warning"
+                        style={{ cursor: 'pointer' }}
+                      >
+                        Restablecer 2FA
+                      </button>
+                    )}
+                  </div>
                 </td>
                 <td style={{ padding: '0.7rem' }}>
                   <button

@@ -51,12 +51,17 @@ hermosa-talita-kumi/
 
 ---
 
-## 3. Convenciones
+## 3. Convenciones y Notas de Contenido
 
 - **Moneda:** Bolivianos (`Bs 0.00`), aritmética exacta en centavos enteros.
 - **Fechas:** guardadas como texto `AAAA-MM-DD`, mostradas como `DD/MM/AAAA`.
 - **Horas:** formato 24 h (`HH:mm`).
 - **Zona horaria:** `America/La_Paz` (UTC-4 fijo).
+- **Versículos bíblicos:** Los 4 versículos iniciales usan texto provisional **Reina-Valera 1960 (`[PROVISIONAL – pendiente de verificación]`)**. La propietaria debe confirmar la versión moderna definitiva (p. ej. NTV o TLA) y su permiso de uso; se administran desde el panel (`versiculos`) sin tocar código.
+- **Imágenes provisionales:** Servidas 100% desde `frontend/public/` en formato dual WebP + PNG y registradas en `docs/creditos_imagenes/creditos.md`.
+- **Nota de catálogo (Baño de Luna):** Algunas zonas se solapan según el listado inicial (`Baño de Luna para brazos` vs `manos y brazos`; `piernas` vs `piernas y pies`) y quedan cargadas tal cual para que la propietaria decida si las unifica desde el panel.
+- **Inventario exclusivo de venta:** Solo se controlan unidades destinadas a la venta presencial; las sesiones de tratamiento y solicitudes web no descuentan stock.
+- **Avisos internos sonoros sin íconos:** Por decisión de la propietaria, no existe ningún ícono de campana ni parlante; los avisos son textuales en `Panel → Avisos` y la alerta sonora se configura en `Panel → Configuración`.
 
 ---
 

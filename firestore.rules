@@ -14,10 +14,33 @@ service cloud.firestore {
       return /databases/$(database)/documents/users/$(request.auth.uid);
     }
 
-    function tienePerfilActivo() {
+    function mfaConfigPath() {
+      return /databases/$(database)/documents/mfa_config/$(request.auth.uid);
+    }
+
+    function mfaSessionPath() {
+      return /databases/$(database)/documents/mfa_sessions/$(request.auth.uid);
+    }
+
+    function perfilActivoSinMfa() {
       return autenticado()
         && exists(perfilPath())
         && get(perfilPath()).data.activo == true;
+    }
+
+    // 2FA TOTP compatible con Firebase Plan Gratuito (Spark) y Emulador local:
+    // si mfa_config/{uid}.enabled == true, exige mfa_sessions/{uid}.verifiedAuthTime == auth_time del JWT actual.
+    function mfaCumplido() {
+      return !exists(mfaConfigPath())
+        || get(mfaConfigPath()).data.enabled != true
+        || (
+          exists(mfaSessionPath())
+          && get(mfaSessionPath()).data.verifiedAuthTime == request.auth.token.auth_time
+        );
+    }
+
+    function tienePerfilActivo() {
+      return perfilActivoSinMfa() && mfaCumplido();
     }
 
     function rol() {
@@ -41,9 +64,14 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // Catálogo público (lectura pública, escritura solo admin)
+    // Catálogo y contenido público (lectura pública, escritura solo admin)
     // =========================================================================
     match /sucursales/{id} {
+      allow read: if true;
+      allow write: if esAdmin();
+    }
+
+    match /categorias_servicios/{id} {
       allow read: if true;
       allow write: if esAdmin();
     }
@@ -53,17 +81,12 @@ service cloud.firestore {
       allow write: if esAdmin();
     }
 
-    match /promociones/{id} {
+    match /paquetes_servicios/{id} {
       allow read: if true;
       allow write: if esAdmin();
     }
 
-    match /productos/{id} {
-      allow read: if true;
-      allow write: if esAdmin();
-    }
-
-    match /faq/{id} {
+    match /portada_imagenes/{id} {
       allow read: if true;
       allow write: if esAdmin();
     }
@@ -73,14 +96,60 @@ service cloud.firestore {
       allow write: if esAdmin();
     }
 
+    match /productos/{id} {
+      allow read: if true;
+      allow write: if esAdmin();
+    }
+
+    match /marcas/{id} {
+      allow read: if true;
+      allow write: if esAdmin();
+    }
+
+    match /categorias_productos/{id} {
+      allow read: if true;
+      allow write: if esAdmin();
+    }
+
+    match /faq/{id} {
+      allow read: if true;
+      allow write: if esAdmin();
+    }
+
+    match /configuracion/{id} {
+      allow read: if true;
+      allow write: if esAdmin();
+    }
+
+    // Promociones globales: el porcentaje de descuento se calcula solo en servidor (Functions)
+    match /promociones/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    // Proyección pública de disponibilidad vendible por sucursal (sin cantidades ni costos)
+    match /disponibilidad_productos/{id} {
+      allow read: if true;
+      allow write: if false;
+    }
+
     // =========================================================================
-    // Usuarios: cada uno lee el suyo, staff lee todos.
-    // El cliente solo puede editar datos personales permitidos; role/activo/sucursales nunca desde cliente.
+    // Ocupación en tiempo real (sin datos personales de clientes)
+    // Exige sesión iniciada para consultar ocupación en el calendario
+    // =========================================================================
+    match /ocupacion/{id} {
+      allow read: if tienePerfilActivo();
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // Usuarios y preferencias personales
     // =========================================================================
     match /users/{uid} {
       allow read: if autenticado() && (request.auth.uid == uid || esStaff());
       allow create, delete: if false;
-      allow update: if tienePerfilActivo()
+      allow update: if (
+        tienePerfilActivo()
         && request.auth.uid == uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'nombre',
@@ -88,6 +157,7 @@ service cloud.firestore {
           'sucursalPreferida',
           'aceptaWhatsapp',
           'fechaNacimiento',
+          'mfaEnabled',
           'updatedAt'
         ])
         && request.resource.data.role == resource.data.role
@@ -104,10 +174,56 @@ service cloud.firestore {
             || request.resource.data.sucursalPreferida is string)
         && (!('aceptaWhatsapp' in request.resource.data)
             || request.resource.data.aceptaWhatsapp is bool)
+        && (!('mfaEnabled' in request.resource.data)
+            || request.resource.data.mfaEnabled is bool)
         && (!('fechaNacimiento' in request.resource.data)
             || request.resource.data.fechaNacimiento == null
             || (request.resource.data.fechaNacimiento is string
-                && request.resource.data.fechaNacimiento.size() == 10));
+                && request.resource.data.fechaNacimiento.size() == 10))
+      ) || (
+        // Recuperación administrativa de 2FA: solo admin puede desactivar mfaEnabled de otro usuario
+        esAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mfaEnabled', 'updatedAt'])
+        && request.resource.data.mfaEnabled == false
+      );
+    }
+
+    // =========================================================================
+    // Autenticación de dos factores (2FA TOTP — Plan Spark / Emulador)
+    // =========================================================================
+    match /mfa_config/{uid} {
+      allow read: if perfilActivoSinMfa() && request.auth.uid == uid;
+      allow create, update: if perfilActivoSinMfa()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly([
+          'enabled',
+          'secretB32',
+          'backupCodesHash',
+          'failedAttempts',
+          'lockedUntil',
+          'lastUsedStep',
+          'updatedAt'
+        ])
+        && request.resource.data.enabled is bool;
+      allow delete: if (perfilActivoSinMfa() && request.auth.uid == uid) || esAdmin();
+    }
+
+    match /mfa_sessions/{uid} {
+      allow read: if perfilActivoSinMfa() && request.auth.uid == uid;
+      allow create, update: if perfilActivoSinMfa()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['verifiedAuthTime', 'verifiedAt'])
+        && request.resource.data.verifiedAuthTime == request.auth.token.auth_time;
+      allow delete: if (perfilActivoSinMfa() && request.auth.uid == uid) || esAdmin();
+    }
+
+    match /preferencias_usuario/{uid} {
+      allow read: if tienePerfilActivo() && request.auth.uid == uid;
+      allow create, update: if tienePerfilActivo()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['alertaSonoraReservas', 'actualizadoEn'])
+        && request.resource.data.alertaSonoraReservas is bool;
+      allow delete: if false;
     }
 
     // =========================================================================
@@ -137,8 +253,34 @@ service cloud.firestore {
       allow write: if false;
     }
 
+    match /paquetes_clientes/{id} {
+      allow read: if tienePerfilActivo() && (
+        resource.data.clienteId == request.auth.uid
+        || esStaffDe(resource.data.sucursalId)
+      );
+      allow write: if false;
+    }
+
+    match /solicitudes_producto/{id} {
+      allow read: if tienePerfilActivo() && (
+        resource.data.clienteId == request.auth.uid
+        || esStaffDe(resource.data.sucursalPreferida)
+      );
+      allow write: if false;
+    }
+
     // =========================================================================
-    // Inventario y movimientos: solo personal de la sucursal. Escritura bloqueada.
+    // Avisos internos (solo destinatario staff con permiso en esa sucursal)
+    // =========================================================================
+    match /avisos/{id} {
+      allow read: if tienePerfilActivo()
+        && resource.data.destinatarioUid == request.auth.uid
+        && esStaffDe(resource.data.sucursalId);
+      allow write: if false;
+    }
+
+    // =========================================================================
+    // Inventario de venta y movimientos: solo personal de la sucursal.
     // =========================================================================
     match /inventario/{id} {
       allow read: if tienePerfilActivo() && esStaffDe(resource.data.sucursalId);

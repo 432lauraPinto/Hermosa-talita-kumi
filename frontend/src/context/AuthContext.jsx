@@ -11,6 +11,7 @@ import {
 } from 'firebase/auth';
 import { doc, getDoc, onSnapshot, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { auth, db, callFn } from '../firebase';
+import { obtenerAuthTimeActual } from '../services/mfaAdapter';
 import {
   validarFechaNacimiento,
   validarNombreCompleto,
@@ -22,29 +23,67 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const [firebaseUser, setFirebaseUser] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [authTime, setAuthTime] = useState(null);
+  const [mfaConfig, setMfaConfig] = useState(null);
+  const [mfaSession, setMfaSession] = useState(null);
   const [loading, setLoading] = useState(true);
   const [authNotice, setAuthNotice] = useState('');
 
   useEffect(() => {
     let unsubProfile = null;
+    let unsubMfaConfig = null;
+    let unsubMfaSession = null;
+    let cancelled = false;
 
-    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+    const cleanupListeners = () => {
       if (unsubProfile) {
         unsubProfile();
         unsubProfile = null;
       }
+      if (unsubMfaConfig) {
+        unsubMfaConfig();
+        unsubMfaConfig = null;
+      }
+      if (unsubMfaSession) {
+        unsubMfaSession();
+        unsubMfaSession = null;
+      }
+    };
 
+    const unsubAuth = onAuthStateChanged(auth, async (fbUser) => {
+      cleanupListeners();
       setFirebaseUser(fbUser);
 
       if (!fbUser) {
         setProfile(null);
+        setAuthTime(null);
+        setMfaConfig(null);
+        setMfaSession(null);
         setLoading(false);
         return;
       }
 
       setLoading(true);
-      const userRef = doc(db, 'users', fbUser.uid);
+      const flags = { profile: false, cfg: false, sess: false, token: false };
+      const checkDone = () => {
+        if (!cancelled && flags.profile && flags.cfg && flags.sess && flags.token) {
+          setLoading(false);
+        }
+      };
 
+      obtenerAuthTimeActual(fbUser)
+        .then((t) => {
+          if (!cancelled) setAuthTime(t);
+        })
+        .catch(() => {
+          if (!cancelled) setAuthTime(null);
+        })
+        .finally(() => {
+          flags.token = true;
+          checkDone();
+        });
+
+      const userRef = doc(db, 'users', fbUser.uid);
       unsubProfile = onSnapshot(
         userRef,
         async (snap) => {
@@ -58,31 +97,88 @@ export function AuthProvider({ children }) {
               return;
             }
             setProfile({ uid: snap.id, ...data });
-            setLoading(false);
           } else {
-            // Estado transitorio durante registro mientras finaliza crearPerfil()
             setProfile(null);
-            setLoading(false);
           }
+          flags.profile = true;
+          checkDone();
         },
         (err) => {
           console.warn('[AuthContext] Error leyendo perfil:', err.message);
           setProfile(null);
-          setLoading(false);
+          flags.profile = true;
+          checkDone();
+        }
+      );
+
+      unsubMfaConfig = onSnapshot(
+        doc(db, 'mfa_config', fbUser.uid),
+        (snap) => {
+          setMfaConfig(snap.exists() ? snap.data() : null);
+          flags.cfg = true;
+          checkDone();
+        },
+        (err) => {
+          console.warn('[AuthContext] Error leyendo mfa_config:', err.message);
+          setMfaConfig(null);
+          flags.cfg = true;
+          checkDone();
+        }
+      );
+
+      unsubMfaSession = onSnapshot(
+        doc(db, 'mfa_sessions', fbUser.uid),
+        (snap) => {
+          setMfaSession(snap.exists() ? snap.data() : null);
+          flags.sess = true;
+          checkDone();
+        },
+        (err) => {
+          console.warn('[AuthContext] Error leyendo mfa_sessions:', err.message);
+          setMfaSession(null);
+          flags.sess = true;
+          checkDone();
         }
       );
     });
 
     return () => {
+      cancelled = true;
       unsubAuth();
-      if (unsubProfile) unsubProfile();
+      cleanupListeners();
     };
   }, []);
 
   async function login(email, password) {
     setAuthNotice('');
-    const cred = await signInWithEmailAndPassword(auth, email.trim().toLowerCase(), password);
-    const snap = await getDoc(doc(db, 'users', cred.user.uid));
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const rawPassword = String(password || '');
+
+    if (auth.currentUser) {
+      await signOut(auth).catch(() => {});
+    }
+
+    let cred;
+    try {
+      cred = await signInWithEmailAndPassword(auth, cleanEmail, rawPassword);
+    } catch (err) {
+      const trimmedPassword = rawPassword.trim();
+      const isCredError =
+        err?.code === 'auth/wrong-password' || err?.code === 'auth/invalid-credential';
+      if (isCredError && trimmedPassword && trimmedPassword !== rawPassword) {
+        cred = await signInWithEmailAndPassword(auth, cleanEmail, trimmedPassword);
+      } else {
+        console.warn('[AuthContext] Error de inicio de sesión:', err?.code, err?.message);
+        throw err;
+      }
+    }
+
+    const [snap, cfgSnap, sessSnap, tokenAuthTime] = await Promise.all([
+      getDoc(doc(db, 'users', cred.user.uid)),
+      getDoc(doc(db, 'mfa_config', cred.user.uid)).catch(() => null),
+      getDoc(doc(db, 'mfa_sessions', cred.user.uid)).catch(() => null),
+      obtenerAuthTimeActual(cred.user),
+    ]);
 
     if (!snap.exists()) {
       await signOut(auth);
@@ -97,9 +193,20 @@ export function AuthProvider({ children }) {
       throw err;
     }
 
+    const cfgData = cfgSnap && cfgSnap.exists() ? cfgSnap.data() : null;
+    const sessData = sessSnap && sessSnap.exists() ? sessSnap.data() : null;
+    const enabled = cfgData?.enabled === true;
+    const verified = !enabled || (Boolean(tokenAuthTime) && Number(sessData?.verifiedAuthTime) === Number(tokenAuthTime));
+    const requiereMfa = enabled && !verified;
+
     const perfilCompleto = { uid: snap.id, ...data };
+    setFirebaseUser(cred.user);
     setProfile(perfilCompleto);
-    return { user: cred.user, profile: perfilCompleto };
+    setAuthTime(tokenAuthTime);
+    setMfaConfig(cfgData);
+    setMfaSession(sessData);
+    setLoading(false);
+    return { user: cred.user, profile: perfilCompleto, mfaPending: requiereMfa };
   }
 
   async function register({
@@ -124,11 +231,9 @@ export function AuthProvider({ children }) {
         aceptaTerminos: Boolean(aceptaTerminos),
       });
 
-      // Verificación de correo no bloqueante (visible en consola/UI del emulador y correo en producción)
       sendEmailVerification(cred.user).catch(() => {});
       return { user: cred.user, profile: res?.perfil || null };
     } catch (err) {
-      // Si falló la creación del perfil, revertir el usuario Auth recién creado para no dejar cuentas huérfanas
       await deleteUser(cred.user).catch(() => signOut(auth));
       throw err;
     }
@@ -177,6 +282,15 @@ export function AuthProvider({ children }) {
     });
   }
 
+  const mfaEnabled = Boolean(mfaConfig?.enabled === true);
+  const mfaVerified =
+    !mfaEnabled || (Boolean(authTime) && Number(mfaSession?.verifiedAuthTime) === Number(authTime));
+  const mfaPending = Boolean(firebaseUser && mfaEnabled && !mfaVerified);
+  const mfaBackupRemaining = Array.isArray(mfaConfig?.backupCodesHash)
+    ? mfaConfig.backupCodesHash.filter((b) => b && !b.used).length
+    : 0;
+  const mfaLockedUntil = mfaConfig?.lockedUntil || null;
+
   const user = firebaseUser
     ? {
         uid: firebaseUser.uid,
@@ -190,12 +304,14 @@ export function AuthProvider({ children }) {
         aceptaWhatsapp: profile?.aceptaWhatsapp !== false,
         fechaNacimiento: profile?.fechaNacimiento || '',
         activo: profile?.activo !== false,
+        mfaEnabled,
       }
     : null;
 
   return (
     <AuthContext.Provider
       value={{
+        firebaseUser,
         user,
         profile,
         role: user?.role || null,
@@ -203,6 +319,12 @@ export function AuthProvider({ children }) {
         isEncargado: user?.role === 'encargado',
         isStaff: user?.role === 'admin' || user?.role === 'encargado',
         isCliente: user?.role === 'cliente',
+        authTime,
+        mfaEnabled,
+        mfaVerified,
+        mfaPending,
+        mfaBackupRemaining,
+        mfaLockedUntil,
         loading,
         authNotice,
         clearAuthNotice: () => setAuthNotice(''),
